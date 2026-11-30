@@ -1,0 +1,11 @@
+The quick brown fox jumps over the lazy dog.
+This mini text editor is written in standard C using a doubly linked list.
+Each line is stored as a node, making insertions and deletions fast.
+
+Undo and redo operations rely on the command pattern with two stacks.
+Instead of saving full document snapshots, only individual actions are recorded.
+This keeps memory usage low while supporting reversible edits.
+
+Word indexing and frequency counting use a binary search tree (ABR).
+Searching for a word or replacing it across the document becomes clean and structured.
+Try loading this sample file to test statistics, search, and editing!
