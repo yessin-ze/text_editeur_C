@@ -21,6 +21,34 @@ Conformément aux règles d'organisation du projet :
 | **Yesser Ajil** | Section 3 | Sauvegarde / ouverture de fichiers `.txt` + Statistiques du document | `DocStats`, codes retour `0`, `-1`, `-2`, `-3` | 
 | **Wanis Tbouli** | Section 4 + `data/` + `README.md` | Affichage du document, menu console, saisie sécurisée, jeux de test et documentation | `EditorState`, `switch (choice)` | 
 
+## Explication détaillée du code — Section 2 : ABR, recherche et remplacement
+
+La section 2 réalise le module complémentaire d'indexation des mots et de recherche, ainsi que la fonctionnalité de recherche et remplacement.
+
+### Structures de données
+
+* `LineRef` : liste simplement chaînée des numéros de lignes où apparaît un mot, sans doublons.
+* `WordNode` : nœud de l'arbre binaire de recherche (ABR), contenant le mot, sa fréquence, la liste de ses références et les pointeurs vers ses fils gauche et droit.
+* `WordIndex` : contient la racine de l'ABR et le nombre de mots distincts.
+
+### Fonctions principales
+
+* `insert_word` : compare les mots avec `strcmp` pour descendre à gauche ou à droite dans l'ABR. Si le mot existe déjà, sa fréquence est incrémentée et sa liste de références est mise à jour.
+* `build_index` : libère l'ancien arbre, parcourt la liste doublement chaînée du document et insère chaque mot dans l'ABR à partir d'une copie temporaire de la ligne.
+* `search_word` : recherche un mot en suivant les branches de l'ABR. Retourne un pointeur vers le nœud trouvé ou `NULL`.
+* `print_index` : utilise le parcours infixe (gauche, racine, droite) pour afficher les mots dans l'ordre de comparaison de `strcmp`, leur fréquence et leurs numéros de lignes.
+* `free_tree` : utilise le parcours postfixe (gauche, droite, racine) pour libérer les nœuds, les chaînes et les listes de références.
+* `find_and_replace` : parcourt les lignes, remplace les occurrences de mots entiers en conservant les séparateurs et appelle `editor_modify` de la section 1. Cette fonction utilise les piles Undo/Redo et enregistre une action par ligne modifiée.
+
+### Choix de conception et intégration
+
+Les mots sont constitués de lettres, chiffres ou `_`. La recherche distingue majuscules et minuscules ; les caractères accentués UTF-8 ne sont pas entièrement pris en charge. Le remplacement accepte un mot de remplacement non vide et limite la longueur des lignes traitées à un million de caractères. En cas d'erreur pendant le remplacement, les lignes déjà modifiées restent annulables.
+
+L'index doit être initialisé avec `WordIndex index = {NULL, 0};`, puis reconstruit avec `build_index` avant la recherche et l'affichage de l'index, notamment après une édition, un Undo/Redo ou un chargement. Le code de retour doit être contrôlé avant d'utiliser l'index. `free_tree(index.root)` libère l'arbre à la fin de l'utilisation.
+
+La section utilise les listes chaînées, les ABR et, indirectement, les piles de la section 1. Elle n'utilise pas de file d'attente. Les notions principales proviennent des cours ProgC-S5 à S10.
+
+
 ## 3. Explication détaillée du code — Section 3 (**Yesser Ajil**)
 
 La **Section 3** prend en charge le **Module obligatoire #5** (persistance des documents au format `.txt`) et le **Module complémentaire #2** (calcul et affichage des statistiques du document et des métadonnées de session).
