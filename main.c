@@ -34,6 +34,25 @@ typedef struct {
 } ActionStack; // undo/redo stack
 
 /* --- Data Structures: Section 2 ---------------- */
+/* Liste simplement chainee des numeros de lignes. */
+typedef struct LineRef {
+    int line_number;
+    struct LineRef *next;
+} LineRef;
+
+/* Noeud de l'arbre binaire de recherche (ABR). */
+typedef struct WordNode {
+    char *word;
+    int frequency; // Nombre total d'occurrences
+    LineRef *lines; // Liste chainee sans doublons
+    struct WordNode *left, *right; // Fils gauche et droit
+} WordNode;
+
+/* Gestion de l'ABR. */
+typedef struct {
+    WordNode *root;
+    int unique_words;
+} WordIndex;
 
 /* --- Data Structures: Section 3 ---------- */
 //5edmet yesser
@@ -72,6 +91,44 @@ void compute_stats(const Document *doc, DocStats *stats);
 void display_stats(const DocStats *stats, const Document *doc);
 
 /* --- Function Prototypes -------------------------------------------------- */
+/* Section 2 : ABR, recherche et remplacement.
+ * 0 = succes, -1 = argument invalide,
+ * -3 = erreur memoire.
+ * find_and_replace retourne le nombre de
+ * remplacements ou un code negatif.
+ */
+
+int insert_word(WordIndex *index, const char *word,
+                int line_number);
+
+int build_index(const Document *doc, WordIndex *index);
+
+WordNode *search_word(const WordIndex *index,
+                      const char *word);
+
+void print_index(const WordNode *root);
+
+void free_tree(WordNode *root);
+
+int find_and_replace(Document *doc,
+                     ActionStack *undo_stack,
+                     ActionStack *redo_stack,
+                     const char *word,
+                     const char *replacement);
+
+/* Fonctions auxiliaires de la section 2. */
+
+int word_char(char c);
+
+int valid_word(const char *word);
+
+int add_line_ref(WordNode *node, int number);
+
+int same_word(const char *text, int start,
+              int end, const char *word);
+
+/*fin des fcts auxiliaires de la section 2.*/
+
 int insert_line(Document *doc, int position, const char *text);
 int modify_line(Document *doc, int position, const char *text);
 int delete_line(Document *doc, int position);
@@ -456,6 +513,280 @@ int editor_delete(Document *doc, ActionStack *undo_stack, ActionStack *redo_stac
 /* ============================================================================
  * SECTION 2: ABR SEARCH & REPLACE (Person 2)
  * ============================================================================ */
+/* Un mot est une suite de lettres, chiffres ou underscores.
+ * La comparaison respecte les majuscules. */
+int word_char(char c) {
+    return isalnum((unsigned char)c) || c == '_';
+}
+int valid_word(const char *word) {
+    if (word == NULL || *word == '\0') return 0;
+    for (int i = 0; word[i] != '\0'; i++) {
+        if (!word_char(word[i])) return 0;
+    }
+    return 1;
+}
+
+/* Liste simplement chainee : ajouter une reference sans doublon,
+ * en ordre croissant. */
+int add_line_ref(WordNode *node, int number) {
+    LineRef *current = node->lines;
+    LineRef *previous = NULL;
+    while (current != NULL && current->line_number < number) {
+        previous = current;
+        current = current->next;
+    }
+    if (current != NULL && current->line_number == number) return 0;
+
+    LineRef *ref = malloc(sizeof(LineRef));
+    if (ref == NULL) return -3;
+    ref->line_number = number;
+    // Relier la nouvelle cellule a la liste (debut ou milieu/fin).
+    ref->next = current;
+    if (previous == NULL) node->lines = ref;
+    else previous->next = ref;
+    return 0;
+}
+
+/* Inserer un mot dans l'ABR ou incrementer sa frequence. */
+int insert_word(WordIndex *index, const char *word, int line_number) {
+    if (index == NULL || !valid_word(word) || line_number < 1) return -1;
+
+    // ABR : partir de la racine et retenir le parent du futur noeud.
+    WordNode *current = index->root;
+    WordNode *parent = NULL;
+    int cmp = 0;
+    while (current != NULL) {
+        cmp = strcmp(word, current->word);
+        if (cmp == 0) {
+            // Mot deja present : frequence + liste de references.
+            if (add_line_ref(current, line_number) != 0) return -3;
+            current->frequency++;
+            return 0;
+        }
+        parent = current;
+        // ABR : mot plus petit a gauche, plus grand a droite.
+        if (cmp < 0) current = current->left;
+        else current = current->right;
+    }
+
+    // Allocation dynamique d'un nouveau noeud de l'ABR.
+    WordNode *node = malloc(sizeof(WordNode));
+    if (node == NULL) return -3;
+    node->word = copy_string(word);
+    node->frequency = 1;
+    node->lines = NULL;
+    node->left = NULL;
+    node->right = NULL;
+    if (node->word == NULL || add_line_ref(node, line_number) != 0) {
+        free_tree(node);
+        return -3;
+    }
+
+    // Relier le noeud a son parent, ou creer la racine.
+    if (parent == NULL) index->root = node;
+    else if (cmp < 0) parent->left = node;
+    else parent->right = node;
+    index->unique_words++;
+    return 0;
+}
+
+/* Reconstruire l'index a partir du document actuel.
+ * index doit etre initialise a {NULL, 0} avant le premier appel. */
+int build_index(const Document *doc, WordIndex *index) {
+    if (doc == NULL || index == NULL) return -1;
+
+    free_tree(index->root);
+    index->root = NULL;
+    index->unique_words = 0;
+
+    // Parcours de la liste doublement chainee du document (section 1).
+    const LineNode *line = doc->head;
+    int number = 1;
+    while (line != NULL) {
+        // Copie temporaire pour ne pas modifier le texte original.
+        char *buffer = copy_string(line->text);
+        if (buffer == NULL) {
+            free_tree(index->root);
+            index->root = NULL;
+            index->unique_words = 0;
+            return -3;
+        }
+        int i = 0;
+        while (buffer[i] != '\0') {
+            if (!word_char(buffer[i])) {
+                i++;
+            } else {
+                int start = i;
+                while (word_char(buffer[i])) i++;
+                char separator = buffer[i];
+                buffer[i] = '\0';
+                // Inserer le mot extrait dans l'ABR.
+                if (insert_word(index, buffer + start, number) != 0) {
+                    free(buffer);
+                    free_tree(index->root);
+                    index->root = NULL;
+                    index->unique_words = 0;
+                    return -3;
+                }
+                buffer[i] = separator;
+            }
+        }
+        free(buffer);
+        line = line->next;
+        number++;
+    }
+    return 0;
+}
+
+/* Recherche dans l'ABR : suivre une seule branche a chaque comparaison. */
+WordNode *search_word(const WordIndex *index, const char *word) {
+    if (index == NULL || !valid_word(word)) return NULL;
+    WordNode *current = index->root;
+    while (current != NULL) {
+        int cmp = strcmp(word, current->word);
+        if (cmp == 0) return current;
+        if (cmp < 0) current = current->left;
+        else current = current->right;
+    }
+    return NULL;
+}
+
+/* Parcours infixe : gauche, racine, droite. */
+void print_index(const WordNode *root) {
+    if (root == NULL) return;
+    print_index(root->left);
+    printf("%s : %d occurrence(s), lignes :", root->word, root->frequency);
+    // Parcourir la liste chainee des numeros de lignes.
+    const LineRef *ref = root->lines;
+    while (ref != NULL) {
+        printf(" %d", ref->line_number);
+        ref = ref->next;
+    }
+    printf("\n");
+    print_index(root->right);
+}
+
+/* Parcours postfixe : liberer les fils avant leur parent. */
+void free_tree(WordNode *root) {
+    if (root == NULL) return;
+    free_tree(root->left);
+    free_tree(root->right);
+    // Liberer aussi la liste chainee associee a chaque noeud.
+    LineRef *ref = root->lines;
+    while (ref != NULL) {
+        LineRef *next = ref->next;
+        free(ref);
+        ref = next;
+    }
+    free(root->word);
+    free(root);
+}
+
+/* Comparer le mot situe entre start et end (end exclu)
+ * avec le mot recherche, caractere par caractere. */
+int same_word(const char *text, int start, int end, const char *word) {
+    int i = start;
+    int j = 0;
+
+    while (i < end && word[j] != '\0' && text[i] == word[j]) {
+        i++;
+        j++;
+    }
+    if (i == end && word[j] == '\0') return 1;
+    return 0;
+}
+
+/* Remplacer les mots entiers en conservant les separateurs.
+ * Une action Undo par ligne modifiee.
+ * Reconstruire l'index apres l'appel.
+ * En cas d'erreur, les lignes deja modifiees restent annulables. */
+int find_and_replace(Document *doc, ActionStack *undo_stack,
+                     ActionStack *redo_stack, const char *word,
+                     const char *replacement) {
+    /* Limite de securite pour utiliser des longueurs de type int. */
+    const int max_length = 1000000;
+    int old_len, new_len, total = 0, number = 1;
+    LineNode *line;
+
+    if (doc == NULL || undo_stack == NULL || redo_stack == NULL ||
+        !valid_word(word) || !valid_word(replacement)) return -1;
+    if (strcmp(word, replacement) == 0) return 0;
+    if (strlen(word) > (unsigned int)max_length ||
+        strlen(replacement) > (unsigned int)max_length)
+        return -1;
+
+    old_len = strlen(word);
+    new_len = strlen(replacement);
+    // Parcourir la liste doublement chainee des lignes (section 1).
+    line = doc->head;
+
+    while (line != NULL) {
+        const char *text = line->text;
+        int length, i = 0, start, count = 0;
+        if (strlen(text) > (unsigned int)max_length) return -1;
+        length = strlen(text);
+
+        /* 1. Compter les occurrences du mot entier dans la ligne. */
+        while (text[i] != '\0') {
+            if (!word_char(text[i])) {
+                i++;
+            } else {
+                start = i;
+                while (word_char(text[i])) i++;
+                if (same_word(text, start, i, word)) count++;
+            }
+        }
+
+        if (count > 0) {
+            int base, new_length, j = 0, k, status;
+            char *result;
+
+            /* 2. Calculer la nouvelle taille avant malloc.
+             * base = longueur de la ligne sans les mots remplaces. */
+            base = length - count * old_len;
+            if (count > (max_length - base) / new_len) return -1;
+            new_length = base + count * new_len;
+            result = malloc(new_length + 1);
+            if (result == NULL) return -3;
+
+            /* 3. Construire la nouvelle ligne caractere par caractere. */
+            i = 0;
+            while (text[i] != '\0') {
+                if (!word_char(text[i])) {
+                    result[j] = text[i];
+                    j++;
+                    i++;
+                } else {
+                    start = i;
+                    while (word_char(text[i])) i++;
+                    if (same_word(text, start, i, word)) {
+                        for (k = 0; k < new_len; k++) {
+                            result[j] = replacement[k];
+                            j++;
+                        }
+                    } else {
+                        for (k = start; k < i; k++) {
+                            result[j] = text[k];
+                            j++;
+                        }
+                    }
+                }
+            }
+            result[j] = '\0';
+
+            /* 4. Piles Undo/Redo (section 1) : editor_modify appelle
+             * modify_line, empile l'action dans Undo et vide Redo. */
+            status = editor_modify(doc, undo_stack, redo_stack,
+                                   number, result);
+            free(result);
+            if (status != 0) return status;
+            total = total + count;
+        }
+        line = line->next;
+        number++;
+    }
+    return total;
+}
 
 
 /* ============================================================================
