@@ -14,9 +14,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include<errno.h>
 
 /* --- Constants ------------------------------------------------------------ */
-
+#define CLR_RESET  "\033[0m"
+#define CLR_BOLD   "\033[1m"
+#define CLR_RED    "\033[31m"
+#define CLR_GREEN  "\033[32m"
+#define CLR_YELLOW "\033[33m"
+#define CLR_CYAN   "\033[36m"
+#define CLR_GRAY   "\033[90m"
 
 
 /* --- Data Structures: Section 1  --- */
@@ -89,6 +96,17 @@ int save_document(Document *doc, const char *filename, DocStats *stats);
 int load_document(Document *doc, const char *filename, DocStats *stats);
 void compute_stats(const Document *doc, DocStats *stats);
 void display_stats(const DocStats *stats, const Document *doc);
+/* --- Data Structures: Section 4 (Editor State) ---------------------------- */
+typedef struct {
+    Document doc;
+    ActionStack undo_stack;
+    ActionStack redo_stack;
+    WordIndex index;
+    DocStats stats;
+    int index_dirty;
+    char status_msg[256];
+    int status_type; /* 0 = info, 1 = success/green, 2 = error/red */
+} EditorState;
 
 /* --- Function Prototypes -------------------------------------------------- */
 /* Section 2 : ABR, recherche et remplacement.
@@ -146,7 +164,17 @@ int editor_insert(Document *doc, ActionStack *undo_stack, ActionStack *redo_stac
 int editor_modify(Document *doc, ActionStack *undo_stack, ActionStack *redo_stack, int position, const char *new_text);
 int editor_delete(Document *doc, ActionStack *undo_stack, ActionStack *redo_stack, int position);
 
-
+/* Section 4 : Console TUI, Viewer & Safe Input */
+void clear_screen(void);
+void set_status(EditorState *state, int type, const char *msg);
+void print_header(const EditorState *state);
+void print_status_bar(const EditorState *state);
+void print_menu(void);
+int read_line(const char *prompt, char *buf, size_t size);
+int read_int(const char *prompt, int *out);
+int confirm_action(const char *prompt);
+void display_document(const Document *doc);
+void display_range(const Document *doc, int start, int end);
 /* ============================================================================
  * SECTION 1: CORE ENGINE — DOUBLY LINKED LIST & UNDO/REDO STACKS (Person 1)
  * ============================================================================ */
@@ -929,6 +957,516 @@ void display_stats(const DocStats *stats, const Document *doc) {
  * SECTION 4: CONSOLE UI & MAIN (Person 4)
  * ============================================================================ */
 
+void clear_screen(void) {
+    printf("\033[2J\033[H");
+}
+
+void set_status(EditorState *state, int type, const char *msg) {
+    if (state == NULL || msg == NULL) {
+        return;
+    }
+    snprintf(state->status_msg, sizeof(state->status_msg), "%s", msg);
+    state->status_type = type;
+}
+
+void print_header(const EditorState *state) {
+    const char *fname = (state != NULL && state->doc.filename[0] != '\0')
+                            ? state->doc.filename
+                            : "Sans titre";
+    int lines = (state != NULL) ? state->doc.line_count : 0;
+    int modified = (state != NULL) ? state->doc.is_modified : 0;
+    int undo_sz = (state != NULL) ? state->undo_stack.size : 0;
+    int redo_sz = (state != NULL) ? state->redo_stack.size : 0;
+
+    printf(CLR_BOLD CLR_CYAN
+           "+------------------------------------------------------------------+\n"
+           "|               MINI EDITEUR DE TEXTE CONSOLE (C)                  |\n"
+           "+------------------------------------------------------------------+\n"
+           CLR_RESET);
+    printf(" Fichier : " CLR_BOLD "%s" CLR_RESET, fname);
+    if (modified) {
+        printf(" " CLR_YELLOW "[Modifie]" CLR_RESET);
+    }
+    printf("  |  Lignes : %d  |  Undo : %d  |  Redo : %d\n",
+           lines, undo_sz, redo_sz);
+    printf(CLR_CYAN
+           "+------------------------------------------------------------------+\n"
+           CLR_RESET);
+}
+
+void print_status_bar(const EditorState *state) {
+    if (state == NULL || state->status_msg[0] == '\0') {
+        return;
+    }
+
+    const char *color = CLR_CYAN;
+    const char *tag = "INFO";
+    if (state->status_type == 1) {
+        color = CLR_GREEN;
+        tag = "OK";
+    } else if (state->status_type == 2) {
+        color = CLR_RED;
+        tag = "ERREUR";
+    }
+
+    printf("%s[%s]%s %s\n", color, tag, CLR_RESET, state->status_msg);
+}
+
+void print_menu(void) {
+    printf("\n" CLR_BOLD "  [Edition]" CLR_RESET
+           "    1. Afficher (tout/plage)   2. Inserer   3. Modifier   4. Supprimer\n");
+    printf(CLR_BOLD "  [Historique]" CLR_RESET
+           " 5. Annuler (Undo)             6. Retablir (Redo)\n");
+    printf(CLR_BOLD "  [Recherche]" CLR_RESET
+           "  7. Rechercher mot (ABR)       8. Index alphabetique   9. Remplacer\n");
+    printf(CLR_BOLD "  [Fichier]" CLR_RESET
+           "   10. Statistiques              11. Sauvegarder (.txt) 12. Charger (.txt)\n");
+    printf(CLR_BOLD "  [Systeme]" CLR_RESET
+           "    0. Quitter\n");
+    printf(CLR_GRAY "--------------------------------------------------------------------\n" CLR_RESET);
+}
+
+int read_line(const char *prompt, char *buf, size_t size) {
+    if (buf == NULL || size == 0) {
+        return -1;
+    }
+
+    if (prompt != NULL) {
+        printf("%s", prompt);
+        fflush(stdout);
+    }
+
+    if (fgets(buf, (int)size, stdin) == NULL) {
+        return -1;
+    }
+
+    char *newline = strchr(buf, '\n');
+    if (newline != NULL) {
+        *newline = '\0';
+        size_t len = strlen(buf);
+        if (len > 0 && buf[len - 1] == '\r') {
+            buf[len - 1] = '\0';
+        }
+    } else {
+        int ch;
+        while ((ch = getchar()) != '\n' && ch != EOF) {
+        }
+    }
+
+    return 0;
+}
+
+int read_int(const char *prompt, int *out) {
+    if (out == NULL) {
+        return -1;
+    }
+
+    char buf[128];
+    while (1) {
+        if (read_line(prompt, buf, sizeof(buf)) != 0) {
+            return -1;
+        }
+
+        const char *p = buf;
+        while (*p != '\0' && isspace((unsigned char)*p)) {
+            p++;
+        }
+
+        if (*p == '\0') {
+            printf(CLR_RED "Entree invalide. Veuillez saisir un entier.\n" CLR_RESET);
+            continue;
+        }
+
+        char *endptr = NULL;
+        errno = 0;
+        long val = strtol(p, &endptr, 10);
+
+        while (*endptr != '\0' && isspace((unsigned char)*endptr)) {
+            endptr++;
+        }
+
+        if (errno == ERANGE || *endptr != '\0' || val < INT_MIN || val > INT_MAX) {
+            printf(CLR_RED "Entree invalide. Veuillez saisir un entier.\n" CLR_RESET);
+            continue;
+        }
+
+        *out = (int)val;
+        return 0;
+    }
+}
+
+int confirm_action(const char *prompt) {
+    char buf[32];
+    while (1) {
+        if (read_line(prompt, buf, sizeof(buf)) != 0) {
+            return 0;
+        }
+        char c = (char)tolower((unsigned char)buf[0]);
+        if (c == 'o' || c == 'y') {
+            return 1;
+        }
+        if (c == 'n') {
+            return 0;
+        }
+        printf(CLR_YELLOW "Repondez par 'o' (oui) ou 'n' (non).\n" CLR_RESET);
+    }
+}
+
+void display_document(const Document *doc) {
+    if (doc == NULL || doc->head == NULL) {
+        printf(CLR_GRAY "[Document vide]\n" CLR_RESET);
+        return;
+    }
+
+    LineNode *courant = doc->head;
+    int line_num = 1;
+    while (courant != NULL) {
+        printf(CLR_GRAY "%4d | " CLR_RESET "%s\n", line_num, courant->text);
+        courant = courant->next;
+        line_num++;
+    }
+}
+
+void display_range(const Document *doc, int start, int end) {
+    if (doc == NULL || doc->head == NULL) {
+        printf(CLR_GRAY "[Document vide]\n" CLR_RESET);
+        return;
+    }
+
+    if (start < 1) {
+        start = 1;
+    }
+    if (end > doc->line_count) {
+        end = doc->line_count;
+    }
+    if (start > end) {
+        printf(CLR_RED "Plage de lignes invalide (%d..%d).\n" CLR_RESET, start, end);
+        return;
+    }
+
+    LineNode *courant = doc->head;
+    int line_num = 1;
+    while (courant != NULL && line_num <= end) {
+        if (line_num >= start) {
+            printf(CLR_GRAY "%4d | " CLR_RESET "%s\n", line_num, courant->text);
+        }
+        courant = courant->next;
+        line_num++;
+    }
+}
+
+static int ensure_index_ready(EditorState *state) {
+    if (state == NULL) {
+        return -1;
+    }
+    if (state->index_dirty) {
+        int res = build_index(&state->doc, &state->index);
+        if (res != 0) {
+            set_status(state, 2, "Erreur lors de la construction de l'index ABR.");
+            return res;
+        }
+        state->index_dirty = 0;
+    }
+    return 0;
+}
+
+static int pause_for_user(void) {
+    char dummy[16];
+    return read_line("\n" CLR_GRAY "Appuyez sur Entree pour continuer..." CLR_RESET,
+                     dummy, sizeof(dummy));
+}
+
 int main(void) {
+    EditorState state;
+    memset(&state, 0, sizeof(state));
+    init_stack(&state.undo_stack);
+    init_stack(&state.redo_stack);
+    set_status(&state, 0, "Pret. Chargez un fichier ou inserez une premiere ligne.");
+
+    char line_buf[1024];
+    char word_buf[128];
+    char repl_buf[128];
+    char path_buf[256];
+    int choice = -1;
+    int running = 1;
+
+    while (running) {
+        clear_screen();
+        print_header(&state);
+        print_status_bar(&state);
+        print_menu();
+
+        if (read_int("Votre choix : ", &choice) != 0) {
+            break;
+        }
+
+        switch (choice) {
+            case 1: {
+                int mode = 1;
+                if (state.doc.line_count > 0) {
+                    if (read_int("1 = Tout afficher, 2 = Plage de lignes : ", &mode) != 0) {
+                        running = 0;
+                        break;
+                    }
+                }
+                printf("\n");
+                if (mode == 2 && state.doc.line_count > 0) {
+                    int start = 1;
+                    int end = state.doc.line_count;
+                    if (read_int("Ligne de debut : ", &start) != 0 ||
+                        read_int("Ligne de fin   : ", &end) != 0) {
+                        running = 0;
+                        break;
+                    }
+                    display_range(&state.doc, start, end);
+                    set_status(&state, 0, "Affichage de la plage termine.");
+                } else {
+                    display_document(&state.doc);
+                    set_status(&state, 0, "Affichage du document termine.");
+                }
+                if (pause_for_user() != 0) {
+                    running = 0;
+                }
+                break;
+            }
+
+            case 2: {
+                int pos = 0;
+                char prompt[64];
+                snprintf(prompt, sizeof(prompt), "Position d'insertion (1..%d) : ",
+                         state.doc.line_count + 1);
+                if (read_int(prompt, &pos) != 0 ||
+                    read_line("Texte de la ligne : ", line_buf, sizeof(line_buf)) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = editor_insert(&state.doc, &state.undo_stack,
+                                        &state.redo_stack, pos, line_buf);
+                if (res == 0) {
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Ligne inseree avec succes.");
+                } else if (res == -2) {
+                    set_status(&state, 2, "Position d'insertion invalide.");
+                } else if (res == -3) {
+                    set_status(&state, 2, "Erreur d'allocation memoire.");
+                } else {
+                    set_status(&state, 2, "Parametre invalide lors de l'insertion.");
+                }
+                break;
+            }
+
+            case 3: {
+                int pos = 0;
+                if (read_int("Numero de ligne a modifier : ", &pos) != 0 ||
+                    read_line("Nouveau texte : ", line_buf, sizeof(line_buf)) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = editor_modify(&state.doc, &state.undo_stack,
+                                        &state.redo_stack, pos, line_buf);
+                if (res == 0) {
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Ligne modifiee avec succes.");
+                } else if (res == -2) {
+                    set_status(&state, 2, "Numero de ligne invalide.");
+                } else if (res == -3) {
+                    set_status(&state, 2, "Erreur d'allocation memoire.");
+                } else {
+                    set_status(&state, 2, "Parametre invalide lors de la modification.");
+                }
+                break;
+            }
+
+            case 4: {
+                int pos = 0;
+                if (read_int("Numero de ligne a supprimer : ", &pos) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = editor_delete(&state.doc, &state.undo_stack,
+                                        &state.redo_stack, pos);
+                if (res == 0) {
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Ligne supprimee avec succes.");
+                } else if (res == -2) {
+                    set_status(&state, 2, "Numero de ligne invalide.");
+                } else if (res == -3) {
+                    set_status(&state, 2, "Erreur d'allocation memoire.");
+                } else {
+                    set_status(&state, 2, "Parametre invalide lors de la suppression.");
+                }
+                break;
+            }
+
+            case 5: {
+                int res = undo(&state.doc, &state.undo_stack, &state.redo_stack);
+                if (res == 0) {
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Action annulee (Undo).");
+                } else {
+                    set_status(&state, 2, "Rien a annuler (pile Undo vide).");
+                }
+                break;
+            }
+
+            case 6: {
+                int res = redo(&state.doc, &state.undo_stack, &state.redo_stack);
+                if (res == 0) {
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Action retablie (Redo).");
+                } else {
+                    set_status(&state, 2, "Rien a retablir (pile Redo vide).");
+                }
+                break;
+            }
+
+            case 7: {
+                if (ensure_index_ready(&state) != 0) {
+                    break;
+                }
+                if (read_line("Mot a rechercher : ", word_buf, sizeof(word_buf)) != 0) {
+                    running = 0;
+                    break;
+                }
+                WordNode *found = search_word(&state.index, word_buf);
+                if (found != NULL) {
+                    printf("\n" CLR_GREEN "Mot '%s' trouve : %d occurrence(s) aux lignes : " CLR_RESET,
+                           found->word, found->frequency);
+                    LineRef *ref = found->lines;
+                    while (ref != NULL) {
+                        printf("%d%s", ref->line_number, (ref->next != NULL) ? ", " : "");
+                        ref = ref->next;
+                    }
+                    printf("\n");
+                    set_status(&state, 1, "Recherche ABR terminee.");
+                } else {
+                    printf("\n" CLR_YELLOW "Mot '%s' introuvable dans le document.\n" CLR_RESET,
+                           word_buf);
+                    set_status(&state, 0, "Mot introuvable.");
+                }
+                if (pause_for_user() != 0) {
+                    running = 0;
+                }
+                break;
+            }
+
+            case 8: {
+                if (ensure_index_ready(&state) != 0) {
+                    break;
+                }
+                printf("\n" CLR_BOLD "--- Index alphabetique (%d mot(s) unique(s)) ---" CLR_RESET "\n",
+                       state.index.unique_words);
+                if (state.index.root == NULL) {
+                    printf(CLR_GRAY "[Index vide]\n" CLR_RESET);
+                } else {
+                    print_index(state.index.root);
+                }
+                set_status(&state, 0, "Index alphabetique affiche.");
+                if (pause_for_user() != 0) {
+                    running = 0;
+                }
+                break;
+            }
+
+            case 9: {
+                if (read_line("Mot cible a remplacer : ", word_buf, sizeof(word_buf)) != 0 ||
+                    read_line("Nouveau mot           : ", repl_buf, sizeof(repl_buf)) != 0) {
+                    running = 0;
+                    break;
+                }
+                int replaced = find_and_replace(&state.doc, &state.undo_stack,
+                                                &state.redo_stack, word_buf, repl_buf);
+                if (replaced >= 0) {
+                    char msg[256];
+                    if (replaced > 0) {
+                        state.index_dirty = 1;
+                    }
+                    snprintf(msg, sizeof(msg), "%d occurrence(s) remplacee(s).", replaced);
+                    set_status(&state, (replaced > 0) ? 1 : 0, msg);
+                } else if (replaced == -3) {
+                    state.index_dirty = 1;
+                    set_status(&state, 2, "Erreur memoire pendant le remplacement.");
+                } else {
+                    set_status(&state, 2, "Mot cible ou de remplacement invalide.");
+                }
+                break;
+            }
+
+            case 10:
+                compute_stats(&state.doc, &state.stats);
+                display_stats(&state.stats, &state.doc);
+                set_status(&state, 0, "Statistiques calculees.");
+                if (pause_for_user() != 0) {
+                    running = 0;
+                }
+                break;
+
+            case 11: {
+                if (read_line("Chemin du fichier a sauvegarder : ", path_buf, sizeof(path_buf)) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = save_document(&state.doc, path_buf, &state.stats);
+                if (res == 0) {
+                    set_status(&state, 1, "Document sauvegarde avec succes.");
+                } else if (res == -1) {
+                    set_status(&state, 2, "Impossible d'ouvrir le fichier en ecriture.");
+                } else {
+                    set_status(&state, 2, "Erreur d'ecriture dans le fichier.");
+                }
+                break;
+            }
+
+            case 12: {
+                if (state.doc.is_modified) {
+                    if (!confirm_action(CLR_YELLOW "Modifications non sauvegardees. Charger quand meme ? (o/n) : " CLR_RESET)) {
+                        set_status(&state, 0, "Chargement annule.");
+                        break;
+                    }
+                }
+                if (read_line("Chemin du fichier a charger : ", path_buf, sizeof(path_buf)) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = load_document(&state.doc, path_buf, &state.stats);
+                if (res == 0) {
+                    clear_stack(&state.undo_stack);
+                    clear_stack(&state.redo_stack);
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Fichier charge avec succes.");
+                } else if (res == -1) {
+                    set_status(&state, 2, "Impossible d'ouvrir le fichier.");
+                } else if (res == -2) {
+                    set_status(&state, 2, "Erreur de lecture du fichier.");
+                } else {
+                    set_status(&state, 2, "Erreur d'allocation memoire lors du chargement.");
+                }
+                break;
+            }
+
+            case 0:
+                if (state.doc.is_modified) {
+                    if (!confirm_action(CLR_YELLOW "Modifications non sauvegardees. Quitter quand meme ? (o/n) : " CLR_RESET)) {
+                        set_status(&state, 0, "Fermeture annulee.");
+                        break;
+                    }
+                }
+                running = 0;
+                break;
+
+            default:
+                set_status(&state, 2, "Choix invalide (entrez un nombre entre 0 et 12).");
+                break;
+        }
+    }
+
+    free_document(&state.doc);
+    clear_stack(&state.undo_stack);
+    clear_stack(&state.redo_stack);
+    free_tree(state.index.root);
+    state.index.root = NULL;
+    state.index.unique_words = 0;
+
+    printf("\nAu revoir.\n");
     return 0;
 }
