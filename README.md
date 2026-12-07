@@ -12,6 +12,12 @@ Conformément aux règles d'organisation du projet :
 
 * Les branchements et codes d'état utilisent des entiers (`int`) et des blocs `switch-case`.
 
+### Justifications des structures de données
+
+* **Liste doublement chaînée (`Document` / `LineNode`) :** permet d'insérer, modifier et supprimer une ligne à n'importe quelle position sans décaler un tableau, avec accès direct au début (`head`) et à la fin (`tail`) ainsi qu'un parcours bidirectionnel.
+* **Deux piles d'actions (`ActionStack` / `Action` — Pattern Commande) :** au lieu de dupliquer l'intégralité du document à chaque édition, seules les opérations élémentaires (`insert`, `delete`, `modify`) sont empilées dans `undo_stack` et transférées vers `redo_stack` lors d'un `Undo`, ce qui réduit fortement l'empreinte mémoire.
+* **Arbre Binaire de Recherche (`WordIndex` / `WordNode` / `LineRef`) :** indexe les mots distincts avec leur fréquence et la liste chaînée sans doublons de leurs numéros de ligne, permettant une recherche rapide et un affichage trié via un parcours infixe.
+
 ## 2. Organisation de l'équipe et architecture (`main.c`)
 
 | Membre | Section (`main.c`) | Modules et responsabilités | Structures / Codes principaux | 
@@ -124,12 +130,26 @@ Les fonctions d'entrée/sortie fichier retournent des codes entiers explicites :
 
   * Formate `stats->last_saved` en date et heure lisibles (`JJ/MM/AAAA HH:MM:SS`) via `localtime` et `strftime`, ou affiche `"Jamais"` si aucune sauvegarde n'a encore été effectuée (`last_saved == 0`).
 
-## 4. Compilation et exécution
+## 4. Explication détaillée du code — Section 4 (**Wanis Tbouli**)
 
-Pour compiler le programme avec les options d'avertissement activées et sans aucun `warning` :
+La **Section 4** implémente l'interface console (**TUI ANSI**), le visionneur de document, la saisie sécurisée et la boucle principale dans `main()` :
 
-```
-gcc -Wall -Wextra main.c -o editor
+* **`EditorState` :** regroupe l'état complet de la session (`doc`, `undo_stack`, `redo_stack`, `index`, `stats`, `index_dirty`, `status_msg`, `status_type`) afin de conserver le dernier message de retour entre les rafraîchissements d'écran et de reconstruire l'ABR uniquement lorsque `index_dirty == 1`.
+* **Saisie sécurisée (sans `scanf`) :** `read_line` lit via `fgets`, supprime `\r`/`\n` et vide le tampon `stdin` en cas de dépassement ; `read_int` s'appuie sur `read_line` + `strtol` avec vérification de plage (`INT_MIN`..`INT_MAX`, `ERANGE`) ; `confirm_action` valide les confirmations (`o`/`y`/`n`) avant chargement ou fermeture si le document comporte des modifications non sauvegardées.
+* **Visionneuse de document :** `display_document` et `display_range` affichent les lignes avec numérotation alignée à droite en gris (`%4d | `), ou `[Document vide]` lorsque le document est vide.
+* **Boucle principale et libération mémoire :** le `switch (choice)` (`0`–`12`) relie toutes les fonctionnalités des sections 1, 2 et 3, puis libère proprement `doc`, `undo_stack`, `redo_stack` et `index.root` avant de quitter.
+
+## 5. Compilation et exécution
+
+Pour compiler le programme avec les options d'avertissement activées et les symboles de débogage :
+
+```bash
+gcc -Wall -Wextra -g main.c -o editor
 ./editor
+```
 
+Pour vérifier l'absence de fuites mémoire :
+
+```bash
+valgrind --leak-check=full ./editor
 ```
