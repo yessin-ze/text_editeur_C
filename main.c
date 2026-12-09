@@ -40,6 +40,17 @@ typedef struct {
     Action *top;
     int size;
 } ActionStack; // undo/redo stack
+/* --- Data Structures: Clipboard Queue (FIFO) file  --- */
+typedef struct ClipNode {
+    char *text;
+    struct ClipNode *next;
+} ClipNode;
+
+typedef struct {
+    ClipNode *front; // Tete de file (prochain element a coller)
+    ClipNode *rear;  // Queue de file (dernier element copie)
+    int size;
+} ClipboardQueue;
 
 /* --- Data Structures: Section 2 ---------------- */
 /* Liste simplement chainee des numeros de lignes. */
@@ -75,7 +86,7 @@ typedef struct LineNode {
     char *text;
     struct LineNode *prev;
     struct LineNode *next;
-} LineNode;
+} LineNode;//lingne  noeud dans list doublement chainée
 
 typedef struct {
     LineNode *head;
@@ -83,7 +94,7 @@ typedef struct {
     int line_count;
     char filename[256];
     int is_modified;
-} Document;
+} Document;// list doublement chainée
 
 typedef struct {
     int total_lines;
@@ -104,6 +115,7 @@ typedef struct {
     ActionStack redo_stack;
     WordIndex index;
     DocStats stats;
+    ClipboardQueue clipboard;
     int index_dirty;
     char status_msg[256];
     int status_type; /* 0 = info, 1 = success/green, 2 = error/red */
@@ -177,7 +189,7 @@ int confirm_action(const char *prompt);
 void display_document(const Document *doc);
 void display_range(const Document *doc, int start, int end);
 /* ============================================================================
- * SECTION 1: CORE ENGINE — DOUBLY LINKED LIST & UNDO/REDO STACKS (Person 1)
+ * SECTION 1: CORE ENGINE — DOUBLY LINKED LIST & UNDO/REDO STACKS & queue(file) (Person 1)
  * ============================================================================ */
 int insert_line(Document *doc, int position, const char *text) //doc est un variable global c'est pour se la entre come pointer
 {
@@ -535,6 +547,106 @@ int editor_delete(Document *doc, ActionStack *undo_stack, ActionStack *redo_stac
     }
 
     clear_stack(redo_stack);
+    return 0;
+}
+// partie file 
+void init_queue(ClipboardQueue *q) {
+    if (q == NULL) return;
+    q->front = NULL;
+    q->rear = NULL;
+    q->size = 0;
+}
+
+/* Enfiler (Enqueue) : ajoute une copie du texte a la fin de la file */
+int enqueue_clip(ClipboardQueue *q, const char *text) {
+    if (q == NULL || text == NULL) return -1;
+
+    ClipNode *node = malloc(sizeof(ClipNode));
+    if (node == NULL) return -3;
+
+    node->text = copy_string(text);
+    if (node->text == NULL) {
+        free(node);
+        return -3;
+    }
+    node->next = NULL;
+
+    if (q->rear == NULL) { // File vide
+        q->front = node;
+        q->rear = node;
+    } else {
+        q->rear->next = node;
+        q->rear = node;
+    }
+
+    q->size++;
+    return 0;
+}
+
+/* Defiler (Dequeue) : retire et retourne le noeud en tete de file */
+ClipNode *dequeue_clip(ClipboardQueue *q) {
+    if (q == NULL || q->front == NULL) return NULL;
+
+    ClipNode *node = q->front;
+    q->front = node->next;
+
+    if (q->front == NULL) { // La file est devenue vide
+        q->rear = NULL;
+    }
+
+    node->next = NULL;
+    q->size--;
+    return node;
+}
+
+void clear_queue(ClipboardQueue *q) {
+    if (q == NULL) return;
+    ClipNode *node;
+    while ((node = dequeue_clip(q)) != NULL) {
+        free(node->text);
+        free(node);
+    }
+}
+
+void print_queue(const ClipboardQueue *q) {
+    if (q == NULL || q->front == NULL) {
+        printf(CLR_GRAY "[Presse-papiers vide]\n" CLR_RESET);
+        return;
+    }
+
+    const ClipNode *curr = q->front;
+    int idx = 1;
+    while (curr != NULL) {
+        printf(CLR_GRAY "  %d (tete=%s) | " CLR_RESET "%s\n",
+               idx, (idx == 1) ? "oui" : "non", curr->text);
+        curr = curr->next;
+        idx++;
+    }
+}
+
+/* Copier une ligne du document vers la file */
+int copy_line_to_queue(const Document *doc, ClipboardQueue *q, int position) {
+    const char *line = get_line(doc, position);
+    if (line == NULL) return -2; // Position invalide
+    return enqueue_clip(q, line);
+}
+
+/* Coller la tete de file dans le document (avec support Undo/Redo) */
+int paste_from_queue(Document *doc, ActionStack *undo_stack,
+                     ActionStack *redo_stack, ClipboardQueue *q, int position) {
+    if (q == NULL || q->front == NULL) {
+        return -1; // File vide
+    }
+
+    // Inserer d'abord : si la position est invalide, on ne perd pas l'element
+    int status = editor_insert(doc, undo_stack, redo_stack, position, q->front->text);
+    if (status != 0) {
+        return status;
+    }
+
+    ClipNode *used = dequeue_clip(q);
+    free(used->text);
+    free(used);
     return 0;
 }
 
@@ -978,6 +1090,7 @@ void print_header(const EditorState *state) {
     int modified = (state != NULL) ? state->doc.is_modified : 0;
     int undo_sz = (state != NULL) ? state->undo_stack.size : 0;
     int redo_sz = (state != NULL) ? state->redo_stack.size : 0;
+    int clip_sz = (state != NULL) ? state->clipboard.size : 0;
 
     printf(CLR_BOLD CLR_CYAN
            "+------------------------------------------------------------------+\n"
@@ -988,8 +1101,8 @@ void print_header(const EditorState *state) {
     if (modified) {
         printf(" " CLR_YELLOW "[Modifie]" CLR_RESET);
     }
-    printf("  |  Lignes : %d  |  Undo : %d  |  Redo : %d\n",
-           lines, undo_sz, redo_sz);
+    printf("  |  Lignes : %d  |  Undo : %d  |  Redo : %d  |  Presse-papiers : %d\n",
+            lines, undo_sz, redo_sz, clip_sz);
     printf(CLR_CYAN
            "+------------------------------------------------------------------+\n"
            CLR_RESET);
@@ -1017,7 +1130,7 @@ void print_menu(void) {
     printf("\n" CLR_BOLD "  [Edition]" CLR_RESET
            "    1. Afficher (tout/plage)   2. Inserer   3. Modifier   4. Supprimer\n");
     printf(CLR_BOLD "  [Historique]" CLR_RESET
-           " 5. Annuler (Undo)             6. Retablir (Redo)\n");
+           " 5. Annuler (Undo)             6. Retablir (Redo)      13. Copier ligne vers presse-papiers\n  14. Coller depuis presse-papiers             15. Afficher contenu presse-papiers\n ");
     printf(CLR_BOLD "  [Recherche]" CLR_RESET
            "  7. Rechercher mot (ABR)       8. Index alphabetique   9. Remplacer\n");
     printf(CLR_BOLD "  [Fichier]" CLR_RESET
@@ -1179,6 +1292,9 @@ static int pause_for_user(void) {
 
 int main(void) {
     EditorState state;
+    init_stack(&state.undo_stack);
+    init_stack(&state.redo_stack);
+    init_queue(&state.clipboard);
     memset(&state, 0, sizeof(state));
     init_stack(&state.undo_stack);
     init_stack(&state.redo_stack);
@@ -1444,7 +1560,55 @@ int main(void) {
                 }
                 break;
             }
+            case 13: {
+                int pos = 0;
+                if (read_int("Numero de ligne a copier : ", &pos) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = copy_line_to_queue(&state.doc, &state.clipboard, pos);
+                if (res == 0) {
+                    set_status(&state, 1, "Ligne ajoutee a la file du presse-papiers.");
+                } else if (res == -2) {
+                    set_status(&state, 2, "Numero de ligne invalide.");
+                } else {
+                    set_status(&state, 2, "Erreur memoire.");
+                }
+                break;
+            }
 
+            case 14: {
+                int pos = 0;
+                char prompt[64];
+                snprintf(prompt, sizeof(prompt), "Position de collage (1..%d) : ",state.doc.line_count + 1);
+                if (read_int(prompt, &pos) != 0) {
+                    running = 0;
+                    break;
+                }
+                int res = paste_from_queue(&state.doc, &state.undo_stack,
+                                        &state.redo_stack, &state.clipboard, pos);
+                if (res == 0) {
+                    state.index_dirty = 1;
+                    set_status(&state, 1, "Ligne collee depuis la file.");
+                } else if (res == -1) {
+                    set_status(&state, 2, "La file du presse-papiers est vide.");
+                } else if (res == -2) {
+                    set_status(&state, 2, "Position de collage invalide.");
+                } else {
+                    set_status(&state, 2, "Erreur memoire.");
+                }
+                break;
+            }
+
+            case 15: {
+                printf("\n" CLR_BOLD "--- File du presse-papiers (%d element(s)) ---" CLR_RESET "\n",state.clipboard.size);
+                print_queue(&state.clipboard);
+                set_status(&state, 0, "Contenu de la file affiche.");
+                if (pause_for_user() != 0) {
+                    running = 0;
+                }
+                break;
+}
             case 0:
                 if (state.doc.is_modified) {
                     if (!confirm_action(CLR_YELLOW "Modifications non sauvegardees. Quitter quand meme ? (o/n) : " CLR_RESET)) {
@@ -1467,6 +1631,7 @@ int main(void) {
     free_tree(state.index.root);
     state.index.root = NULL;
     state.index.unique_words = 0;
+    clear_queue(&state.clipboard);
 
     printf("\nAu revoir.\n");
     return 0;
